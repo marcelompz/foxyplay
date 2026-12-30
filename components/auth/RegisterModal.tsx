@@ -5,8 +5,8 @@ import { useAuth } from '@/lib/auth-context';
 import { X, Phone, Lock, UserPlus, ArrowRight, CheckCircle2 } from 'lucide-react';
 
 export default function RegisterModal() {
-  const { isRegisterOpen, closeAuth, register, openLogin } = useAuth();
-  const [phone, setPhone] = useState('');
+const { isRegisterOpen, closeAuth, register, openLogin } = useAuth();
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -19,22 +19,22 @@ export default function RegisterModal() {
     setLoading(true);
     setError('');
 
-    if (!/^\d{8}$/.test(phone)) {
-      setError('Le numéro de téléphone doit comporter exactement 8 chiffres.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setError('Veuillez entrer une adresse email valide.');
       setLoading(false);
       return;
     }
 
     try {
-      const success = await register(phone, password);
+      const success = await register(email, password);
       if (success) {
-         setIsSuccess(true);
-         setTimeout(() => {
-            closeAuth();
-            setIsSuccess(false); 
-         }, 3000);
+        setIsSuccess(true);
+        setTimeout(() => {
+          closeAuth();
+          setIsSuccess(false); 
+        }, 3000);
       } else {
-         setError('Échec de l&apos;inscription. Le téléphone est peut-être déjà utilisé.');
+        setError('Échec de l&apos;inscription. L\'email est peut-être déjà utilisé.');
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Échec de l\'inscription');
@@ -86,10 +86,10 @@ export default function RegisterModal() {
                            <Phone size={18} />
                         </div>
                         <input 
-                          type="text" 
-                          placeholder="Numéro de Téléphone" 
-                          value={phone}
-                          onChange={(e) => setPhone(e.target.value)}
+                          type="email" 
+                          placeholder="Adresse Email" 
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
                           className="w-full bg-white/5 border border-white/5 rounded-2xl py-5 pl-16 pr-6 text-white font-bold focus:outline-none focus:ring-2 ring-blue-500/20 focus:bg-white/10 transition-all placeholder:text-gray-700"
                           required
                         />

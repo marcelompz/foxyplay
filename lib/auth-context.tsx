@@ -3,16 +3,18 @@
 import { createContext, useCallback, useContext, useEffect, useState, ReactNode } from 'react';
 import { usePathname } from 'next/navigation';
 import { User } from '@/types';
-import { api } from './api';
 import { useSocketSync } from './use-socket-sync';
+
+const API_BASE_URL = process.env.OPENORA_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3010';
 
 interface AuthContextType {
   user: User | null;
   token: string | null;
   isAuthenticated: boolean;
-  login: (phone: string, pass: string) => Promise<boolean>;
-  register: (phone: string, pass: string) => Promise<boolean>;
-  logout: () => void;
+  isLoading: boolean;
+  login: (email: string, password: string) => Promise<boolean>;
+  register: (email: string, password: string, name?: string) => Promise<boolean>;
+  logout: () => Promise<void>;
   updateUser: (updates: Partial<User>) => void;
   refreshBalance: () => Promise<void>;
   openLogin: () => void;
@@ -24,111 +26,118 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+async function apiRequest(endpoint: string, options: RequestInit = {}) {
+  const url = `${API_BASE_URL}${endpoint}`;
+  const response = await fetch(url, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...options.headers },
+    credentials: 'include',
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data?.message || data?.error || 'Request failed');
+  }
+  return response.json();
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
   const [isLoginOpen, setIsLoginOpen] = useState(false);
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
   const pathname = usePathname();
+
+  const fetchMe = useCallback(async () => {
+    try {
+      const profile = await apiRequest('/identity/me', { method: 'GET' });
+      if (profile) {
+        const u = profile as User;
+        setUser(u);
+        setToken('authenticated');
+        localStorage.setItem('user', JSON.stringify(u));
+      }
+    } catch {
+      setUser(null);
+      setToken(null);
+      localStorage.removeItem('user');
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     const storedUser = localStorage.getItem('user');
     if (storedUser) {
       try {
         const parsedUser = JSON.parse(storedUser);
-        const storedToken = localStorage.getItem('auth_token');
-        setTimeout(() => {
-          setUser(parsedUser);
-          setToken(storedToken || 'authenticated');
-        }, 0);
+        setUser(parsedUser);
+        setToken('authenticated');
       } catch {
         localStorage.removeItem('user');
       }
     }
+    fetchMe();
+  }, [fetchMe]);
 
-    // Race getMe against a 6-second timeout so a cold-starting
-    // backend doesn't freeze the whole UI on mobile.
-    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000));
-    Promise.race([api.user.getMe(), timeout])
-      .then(profile => {
-        if (profile) {
-          setUser(profile as User);
-          const storedToken = localStorage.getItem('auth_token');
-          setToken(storedToken || 'authenticated');
-          localStorage.setItem('user', JSON.stringify(profile));
-        }
-      })
-      .catch(() => {
-        setToken(null);
-        setUser(null);
-        localStorage.removeItem('user');
-      });
-
-    const handleAuthLogout = () => {
-      setToken(null);
-      setUser(null);
-      localStorage.removeItem('user');
-      localStorage.removeItem('auth_token');
-      localStorage.removeItem('refresh_token');
-    };
-    
-    window.addEventListener('auth:logout', handleAuthLogout);
-    return () => window.removeEventListener('auth:logout', handleAuthLogout);
-  }, []);
-
-  const login = async (phone: string, pass: string) => {
-    const response = await api.auth.login({ phone, password: pass });
-    if (response?.user) {
-      localStorage.setItem('user', JSON.stringify(response.user));
-      if (response.token) {
-        localStorage.setItem('auth_token', response.token);
-      }
-      if (response.refreshToken) {
-        localStorage.setItem('refresh_token', response.refreshToken);
-      }
-
-      const freshProfile = await api.user.getMe();
-      const finalUser = { ...response.user, ...freshProfile };
-      setUser(finalUser);
-      setToken(response.token || 'authenticated');
-      localStorage.setItem('user', JSON.stringify(finalUser));
-
-      return true;
-    }
-    throw new Error(response?.message || 'Login failed');
-  };
-
-  const register = async (phone: string, pass: string) => {
-    await api.auth.register({ phone, password: pass });
-    return await login(phone, pass);
-  };
-
-  const logout = async () => {
-    await api.auth.logout().catch(() => {});
+  const handleAuthLogout = useCallback(() => {
     setToken(null);
     setUser(null);
     localStorage.removeItem('user');
-    localStorage.removeItem('auth_token');
-    localStorage.removeItem('refresh_token');
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener('auth:logout', handleAuthLogout);
+    return () => window.removeEventListener('auth:logout', handleAuthLogout);
+  }, [handleAuthLogout]);
+
+  const login = async (email: string, password: string) => {
+    await apiRequest('/identity/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+    await fetchMe();
+    return true;
+  };
+
+  const register = async (email: string, password: string, name?: string) => {
+    await apiRequest('/identity/register', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, name: name || email.split('@')[0] }),
+    });
+    return await login(email, password);
+  };
+
+  const logout = async () => {
+    try {
+      await apiRequest('/identity/logout', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    setUser(null);
+    setToken(null);
+    localStorage.removeItem('user');
+    window.dispatchEvent(new Event('auth:logout'));
   };
 
   const updateUser = useCallback((updates: Partial<User>) => {
     setUser((prev) => {
       if (!prev) return prev;
-      return { ...prev, ...updates };
+      const updated = { ...prev, ...updates };
+      localStorage.setItem('user', JSON.stringify(updated));
+      return updated;
     });
   }, []);
 
   const refreshBalance = useCallback(async () => {
     if (!user) return;
-
     try {
-      const profile = await api.user.getMe();
+      const profile = await apiRequest('/identity/me', { method: 'GET' });
       if (profile) {
         updateUser({
           balance: profile.balance,
           bonusBalance: profile.bonusBalance,
-          adminWallet: profile.adminWallet
+          adminWallet: profile.adminWallet,
         });
       }
     } catch (error) {
@@ -138,7 +147,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (user) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       void refreshBalance();
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -179,11 +187,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         updateUser,
         refreshBalance,
         isAuthenticated: !!user,
+        isLoading,
         openLogin,
         openRegister,
         closeAuth,
         isLoginOpen,
-        isRegisterOpen
+        isRegisterOpen,
       }}
     >
       {children}

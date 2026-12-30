@@ -6,7 +6,7 @@ import { X, Mail, Lock, ArrowRight, ShieldCheck } from 'lucide-react';
 
 export default function LoginModal() {
   const { isLoginOpen, closeAuth, login, openRegister } = useAuth();
-  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -18,13 +18,13 @@ export default function LoginModal() {
     setLoading(true);
     setError('');
 
-    if (!/^\d{8}$/.test(phone)) {
-      setError('L&apos;ID de la station (téléphone) doit comporter exactement 8 chiffres.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setError('Veuillez entrer une adresse email valide.');
       setLoading(false);
       return;
     }
     try {
-      const success = await login(phone, password);
+      const success = await login(email, password);
       if (success) {
          closeAuth();
       } else {
@@ -84,20 +84,20 @@ export default function LoginModal() {
                      <Mail size={18} />
                   </div>
                    <input 
-                    id="phone-modal"
-                    name="username"
-                    type="text" 
-                    autoComplete="username"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    inputMode="numeric"
-                    placeholder="Numéro de Téléphone" 
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    className="w-full bg-white/5 border border-white/5 rounded-2xl py-5 pl-16 pr-6 text-white font-bold focus:outline-none focus:ring-2 ring-blue-500/20 focus:bg-white/10 transition-all placeholder:text-gray-700"
-                    required
-                  />
+                     id="email-modal"
+                     name="email"
+                     type="email" 
+                     autoComplete="email"
+                     autoCapitalize="none"
+                     autoCorrect="off"
+                     spellCheck={false}
+                     inputMode="email"
+                     placeholder="Adresse Email" 
+                     value={email}
+                     onChange={(e) => setEmail(e.target.value)}
+                     className="w-full bg-white/5 border border-white/5 rounded-2xl py-5 pl-16 pr-6 text-white font-bold focus:outline-none focus:ring-2 ring-blue-500/20 focus:bg-white/10 transition-all placeholder:text-gray-700"
+                     required
+                   />
                </div>
  
                <div className="group relative animate-reveal [animation-delay:200ms]">
