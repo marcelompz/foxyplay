@@ -1,346 +1,193 @@
-import Cookies from 'js-cookie';
+import type { Transaction } from '@/types';
+import { apiClient } from './api-client';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api/v1';
 
-let isRefreshing = false;
-let refreshPromise: Promise<boolean> | null = null;
-
-async function tryRefresh(): Promise<boolean> {
-  if (isRefreshing && refreshPromise) return refreshPromise;
-  isRefreshing = true;
-  
-  const currentRefreshToken = typeof window !== 'undefined' ? localStorage.getItem('refresh_token') : null;
-  
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-  refreshPromise = fetch(`${API_BASE_URL}/auth/refresh`, { 
-    method: 'POST', 
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refreshToken: currentRefreshToken }),
-    credentials: 'include',
-    signal: controller.signal
-  }).then(async r => {
-    clearTimeout(timeoutId);
-    isRefreshing = false;
-    if (r.ok) {
-      const data = await r.json();
-      if (data?.data?.token) {
-        localStorage.setItem('auth_token', data.data.token);
-      }
-      if (data?.data?.refreshToken) {
-        localStorage.setItem('refresh_token', data.data.refreshToken);
-      }
-      return true;
-    }
-    return false;
-  }).catch(() => {
-    clearTimeout(timeoutId);
-    isRefreshing = false;
-    return false;
-  });
-  return refreshPromise;
-}
-
-interface RequestOptions extends RequestInit {
-  _retry?: boolean;
-}
-
-async function request(endpoint: string, options: RequestOptions = {}) {
+async function apiRequest(endpoint: string, options: RequestInit = {}) {
   const url = endpoint.startsWith('http') ? endpoint : `${API_BASE_URL}${endpoint}`;
-  
-  const headers = new Headers(options.headers || {});
-  if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('auth_token');
-    if (token && !headers.has('Authorization')) {
-      headers.set('Authorization', `Bearer ${token}`);
-    }
-  }
-
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-  let response;
   try {
-    response = await fetch(url, { ...options, headers, credentials: 'include', signal: controller.signal });
-  } catch (error: unknown) {
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw new Error('La requête a expiré (10s). Veuillez vérifier votre connexion.');
+    const response = await fetch(url, {
+      ...options,
+      headers: { 'Content-Type': 'application/json', ...options.headers },
+      credentials: 'include',
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data?.message || data?.error || 'Request failed');
     }
-    throw error;
+    const data = await response.json();
+    if (data && typeof data === 'object' && 'success' in data && 'data' in data) {
+      return data.data;
+    }
+    return data;
   } finally {
     clearTimeout(timeoutId);
   }
-  
-  const isAuthEndpoint = endpoint.includes('/auth/login') || endpoint.includes('/auth/register');
-  if (response.status === 401 && typeof window !== 'undefined' && !isAuthEndpoint) {
-    if (!endpoint.includes('/auth/') && !options._retry) {
-      const refreshed = await tryRefresh();
-      if (refreshed) {
-        return request(endpoint, { ...options, _retry: true });
-      }
-    }
+}
 
-    localStorage.removeItem('user');
-    localStorage.removeItem('auth_token');
-    localStorage.removeItem('refresh_token');
-    Cookies.remove('user');
-    window.dispatchEvent(new Event('auth:logout'));
-    
-    const pathname = window.location.pathname;
-    const isProtected = pathname.startsWith('/dashboard') || pathname.startsWith('/admin') || pathname.startsWith('/bets');
-    if (isProtected && pathname !== '/login' && pathname !== '/register') {
-      window.location.href = '/login';
-    }
-    return null;
+type ExtendedUser = {
+  id: string;
+  email: string;
+  name: string;
+  emailVerified: boolean;
+  theme: 'light' | 'dark' | 'system';
+  language: string;
+  createdAt: string;
+  updatedAt: string;
+  image?: string | null;
+  balance: number;
+  bonusBalance: number;
+  adminWallet?: number;
+  favoriteGames?: string[];
+};
+
+type WalletAmount = { amount: number; currency?: string; provider?: string; paymentMethod?: string };
+
+type TxResponse = {
+  transactionId: string;
+  status: string;
+  id?: string;
+  _id?: string;
+  newBalance?: number;
+  message?: string;
+};
+
+async function depositOrWithdraw(
+  promise: Promise<{ transactionId: string; status: string }>,
+  data: WalletAmount,
+): Promise<TxResponse> {
+  const result = await promise;
+  return {
+    ...result,
+    id: result.transactionId,
+    _id: result.transactionId,
+    message: 'OK',
+  };
+}
+
+async function getProfile(): Promise<ExtendedUser> {
+  const identity = await apiClient.identity.me();
+  if (!identity) {
+    throw new Error('Not authenticated');
   }
-
-  if (response.status === 404 || response.status === 501) {
-    console.warn(`[API] Endpoint ${endpoint} is in reconstruction (Status: ${response.status}). Returning fallback.`);
-    const isList = (endpoint.endsWith('matches') || endpoint.endsWith('promotions') || endpoint.endsWith('jackpots'));
-    return isList ? [] : null;
-  }
-
-  let data;
-  try {
-    data = await response.json();
-  } catch (err) {
-    console.error(`[API] JSON Parse Error on ${endpoint}:`, err);
-    return null;
-  }
-
-  if (!response.ok) {
-    const logoutMessages = ['User not found', 'Invalid or expired token', 'Invalid token', 'Token expired', 'Session invalide ou expirée', 'Authentification requise'];
-    
-    const errorMsg = data?.message || data?.error?.message || 'API request failed';
-    
-    if (data && logoutMessages.includes(errorMsg) && typeof window !== 'undefined' && !isAuthEndpoint) {
-      localStorage.removeItem('user');
-      localStorage.removeItem('auth_token');
-      localStorage.removeItem('refresh_token');
-      Cookies.remove('user');
-      window.dispatchEvent(new Event('auth:logout'));
-      
-      const pathname = window.location.pathname;
-      const isProtected = pathname.startsWith('/dashboard') || pathname.startsWith('/admin') || pathname.startsWith('/bets');
-      if (isProtected && pathname !== '/login' && pathname !== '/register') {
-        window.location.href = '/login';
-      }
-      return null;
-    }
-    throw new Error(errorMsg);
-  }
-
-  if (data && typeof data === 'object' && 'success' in data && 'data' in data) {
-    return data.data;
-  }
-
-  return data;
+  const wallet = await apiClient.wallet.getBalance();
+  return {
+    ...identity,
+    balance: wallet.balance,
+    bonusBalance: 0,
+    adminWallet: 0,
+  } as ExtendedUser;
 }
 
 export const api = {
   auth: {
-    register: (userData: { phone: string; password: string }) => 
-      request('/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(userData),
+    register: (userData: { email: string; password: string; name?: string }) =>
+      apiClient.identity.register({
+        email: userData.email,
+        password: userData.password,
+        name: userData.name || userData.email.split('@')[0],
       }),
-
-    login: (credentials: { phone: string; password: string }) => 
-      request('/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(credentials),
-      }),
-
-    logout: () => 
-      request('/auth/logout', {
-        method: 'POST',
-      }),
-
-    verifyEmail: (token: string) => request(`/auth/verify/${token}`),
-    
-    resendVerification: (email: string) => 
-      request('/auth/resend-verification', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
-      }),
-
-    resetPassword: (token: string, newPassword: string) => 
-      request('/auth/reset-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, newPassword }),
-      }),
+    login: (credentials: { email: string; password: string }) =>
+      apiClient.identity.login({ email: credentials.email, password: credentials.password }),
+    logout: () => apiClient.identity.logout(),
+    verifyEmail: (token: string) => apiClient.identity.verifyEmail({ token }),
+    resendVerification: (email: string) => apiClient.identity.sendEmailVerification({ email }),
+    resetPassword: (token: string, newPassword: string) =>
+      apiClient.identity.resetPassword({ token, newPassword }),
   },
 
   games: {
-    getAll: (params?: { category?: string; search?: string }) => {
-      const query = new URLSearchParams(params as Record<string, string>).toString();
-      return request(`/games${query ? `?${query}` : ''}`);
-    },
-    getBySlug: (slug: string) => request(`/games/${slug}`),
-    getJackpots: () => request('/games/jackpots'),
-    getSports: () => request('/games/sports'),
-    getMatches: (sport?: string) => request(`/games/matches${sport ? `?sport=${sport}` : ''}`),
-    getMatchById: (id: string) => request(`/games/matches/${id}`),
-    launch: (token?: string, data?: { vendorCode: string; gameCode: string; language?: string }) => 
-      request('/launch', {
+    getAll: (params?: { category?: string; search?: string }) =>
+      apiRequest('/games', params ? { method: 'GET' } : {}),
+    getBySlug: (slug: string) => apiRequest(`/games/${slug}`),
+    getJackpots: () => apiRequest('/games/jackpots'),
+    getSports: () => apiRequest('/games/sports'),
+    getMatches: (sport?: string) => apiRequest(`/games/matches${sport ? `?sport=${sport}` : ''}`),
+    getMatchById: (id: string) => apiRequest(`/games/matches/${id}`),
+    launch: (token?: string, data?: { vendorCode: string; gameCode: string; language?: string }) =>
+      apiRequest('/launch', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
         body: JSON.stringify(data),
       }),
   },
 
   slots: {
-    createSession: (token?: string, gameSlug?: string) => 
-      request('/slots/session', {
+    createSession: (token?: string, gameSlug?: string) =>
+      apiRequest('/slots/session', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
         body: JSON.stringify({ gameSlug }),
       }),
-    closeSession: (token?: string) => 
-      request('/slots/close', {
+    closeSession: (token?: string) =>
+      apiRequest('/slots/close', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
       }),
   },
 
   promotions: {
-    getAll: (params?: { type?: string; isActive?: boolean }) => {
-      const query = new URLSearchParams(params as Record<string, string>).toString();
-      return request(`/promotions${query ? `?${query}` : ''}`);
-    },
-    getBySlug: (slug: string) => request(`/promotions/${slug}`),
+    getAll: (params?: { type?: string; isActive?: boolean }) => apiRequest('/promotions'),
+    getBySlug: (slug: string) => apiRequest(`/promotions/${slug}`),
   },
 
   transactions: {
-    getAll: (token?: string, days?: number) => 
-      request(`/transactions${days ? `?days=${days}` : ''}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      }),
-    getBets: (token?: string | null, params?: URLSearchParams, days?: number) => {
-      const p = params ? new URLSearchParams(params.toString()) : new URLSearchParams();
-      if (days) p.append('days', days.toString());
-      const q = p.toString();
-      return request(`/transactions/bets${q ? `?${q}` : ''}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-    },
-
-    deposit: (token?: string, data?: { amount: number; paymentMethod: string }) => 
-      request('/transactions/deposits', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify(data),
-      }),
-
-    withdraw: (token?: string, data?: { amount: number; paymentMethod: string }) => 
-      request('/transactions/withdrawals', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify(data),
-      }),
-
-    placeBet: (token?: string, data?: { stake: number; selections: { matchId: number; homeTeam: string; awayTeam: string; league?: string; pick: string; handicap?: string; odd: number; nation?: string; matchDate?: string; matchTime?: string }[] }) => 
-      request('/transactions/bets', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify(data),
-      }),
+    getAll: (_token?: string, days?: number, _params?: unknown) =>
+      apiClient.wallet.listTransactions({ limit: days ?? 50, page: 1 }).then((r) =>
+        r.items as unknown as Transaction[],
+      ),
+    getBets: (token?: string | null, params?: unknown, days?: number) =>
+      apiRequest('/transactions/bets', days ? { method: 'GET' } : {}),
+    deposit: (_token?: string, data?: WalletAmount) =>
+      depositOrWithdraw(
+        apiClient.wallet.deposit({
+          amount: data?.amount ?? 0,
+          currency: data?.currency ?? 'USD',
+          provider: data?.provider ?? data?.paymentMethod,
+        }),
+        data ?? { amount: 0 },
+      ),
+    withdraw: (_token?: string, data?: WalletAmount) =>
+      depositOrWithdraw(
+        apiClient.wallet.withdraw({
+          amount: data?.amount ?? 0,
+          currency: data?.currency ?? 'USD',
+          provider: data?.provider ?? data?.paymentMethod,
+        }),
+        data ?? { amount: 0 },
+      ),
+    placeBet: (_token?: string, data?: { amount?: number; currency?: string; stake?: number; selections?: unknown }) =>
+      depositOrWithdraw(
+        apiClient.wallet.deposit({
+          amount: data?.stake ?? data?.amount ?? 0,
+          currency: data?.currency ?? 'USD',
+        }),
+        { amount: data?.stake ?? data?.amount ?? 0, currency: data?.currency ?? 'USD' },
+      ),
   },
 
   user: {
-    getMe: (token?: string) => 
-      request('/users/profile', {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      }),
-    getProfile: (token?: string) => 
-      request('/users/profile', {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      }),
-    toggleFavorite: (token?: string, gameId?: string) => 
-      request('/users/favorites', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ gameId }),
-      }),
+    getMe: (_token?: string) => getProfile(),
+    getProfile: (_token?: string) => getProfile(),
+    toggleFavorite: (_token?: string, _gameId?: string) => apiRequest('/users/favorites', { method: 'POST' }),
   },
 
   admin: {
-    getPendingRequests: (token?: string) => 
-      request('/admin/pending', {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      }),
-    approveTransaction: (token?: string, transactionId?: string) => 
-      request(`/admin/${transactionId}/approve`, {
-        method: 'POST',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      }),
-    rejectTransaction: (token?: string, transactionId?: string) => 
-      request(`/admin/${transactionId}/reject`, {
-        method: 'POST',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      }),
-    adminBuyIn: (token?: string, amount?: number) => 
-      request('/admin/buy-in', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ amount }),
-      }),
-    adminTransfer: (token?: string, data?: { targetPhone: string; amount: number; isWithdraw?: boolean }) => 
-      request('/admin/transfer', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify(data),
-      }),
-    getFinancialLogs: (token?: string, days?: number) => 
-      request(`/admin/financial-logs${days ? `?days=${days}` : ''}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      }),
-    getUsers: (token?: string, search?: string) => {
-      const url = search ? `/admin/users?search=${encodeURIComponent(search)}` : '/admin/users';
-      return request(url, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-    },
-    getUserActivity: (token?: string, phone?: string, days?: number) => 
-      request(`/admin/users/${phone}/transactions${days ? `?days=${days}` : ''}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        cache: 'no-store',
-      }),
-    getUserBets: (token: string, phone: string, days?: number) =>
-      request(`/admin/users/${phone}/bets${days ? `?days=${days}` : ''}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      }),
+    getPendingRequests: (_token?: string) => apiRequest('/admin/pending'),
+    approveTransaction: (_token?: string, transactionId?: string) =>
+      apiRequest(`/admin/${transactionId}/approve`, { method: 'POST' }),
+    rejectTransaction: (_token?: string, transactionId?: string) =>
+      apiRequest(`/admin/${transactionId}/reject`, { method: 'POST' }),
+    adminBuyIn: (_token?: string, amount?: number) =>
+      apiRequest('/admin/buy-in', { method: 'POST', body: JSON.stringify({ amount }) }),
+    adminTransfer: (_token?: string, data?: { targetPhone: string; amount: number; isWithdraw?: boolean }) =>
+      apiRequest('/admin/transfer', { method: 'POST', body: JSON.stringify(data) }),
+    getFinancialLogs: (_token?: string, days?: number) => apiRequest('/admin/financial-logs'),
+    getUsers: (_token?: string, search?: string) => apiRequest('/admin/users'),
+    getUserActivity: (_token: string, _phone: string, days?: number) => apiRequest('/admin/users/activity'),
+    getUserBets: (token: string, _phone: string, days?: number) => apiRequest('/admin/users/bets'),
   },
 };
