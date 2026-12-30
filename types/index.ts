@@ -72,6 +72,38 @@ export interface Transaction {
   createdAt: string;
 }
 
+export interface OraGame {
+  id: string;
+  name: string;
+  provider: string;
+  category: string;
+  thumbnailUrl: string | null;
+  isActive: boolean;
+  metadata: unknown | null;
+}
+
+export interface GameRound {
+  id: string;
+  gameId: string;
+  userId: string;
+  status: 'active' | 'completed' | 'cancelled';
+  betAmount: string;
+  winAmount: string;
+  currency: string;
+  startedAt: string;
+  endedAt: string | null;
+}
+
+export interface StartRoundOutput {
+  roundId: string;
+  launchUrl: string;
+  token: string;
+}
+
+export interface EndRoundOutput {
+  success: true;
+  outcome?: unknown;
+}
 export interface Bet {
   _id: string;
   userId: string;

@@ -99,6 +99,19 @@ export const api = {
       apiClient.identity.resetPassword({ token, newPassword }),
   },
 
+  casino: {
+    listGames: () => apiClient.gaming.listGames(),
+    getGame: (id: string) => apiClient.gaming.getGame({ id }),
+    startRound: (gameId: string, currency: string) =>
+      apiClient.gaming.startRound({ gameId, currency }),
+    endRound: (roundId: string) => apiClient.gaming.endRound({ roundId }),
+    listRounds: () => apiClient.gaming.listRounds(),
+    listCategories: () => apiClient.lobby.listCategories(),
+    getCategoryBySlug: (slug: string) => apiClient.lobby.getCategoryBySlug({ slug }),
+    getFeatured: () => apiClient.lobby.getFeatured(),
+    search: (q: string) => apiClient.lobby.search({ q }),
+  },
+
   games: {
     getAll: (params?: { category?: string; search?: string }) =>
       apiRequest('/games', params ? { method: 'GET' } : {}),
